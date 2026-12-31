@@ -114,7 +114,7 @@ fn to_f_rect(r: RECT) -> (f32, f32, f32, f32) {
 }
 
 // ============================================================================
-// Controls (Dual D2D + legacy GDI+ paint for dialogs)
+// Pure Direct2D + DirectWrite controls
 // ============================================================================
 
 #[derive(Clone)]
@@ -473,14 +473,10 @@ pub unsafe fn show_popup_menu(owner_hwnd: HWND, screen_x: i32, screen_y: i32, mi
     let menu_h = (y + MENU_PAD + 5.0).ceil() as i32;
 
     let (mut px, mut py) = (screen_x - 4, screen_y);
-    let hmon = MonitorFromPoint(POINT { x: screen_x, y: screen_y }, MONITOR_DEFAULTTONEAREST);
-    if hmon != 0 {
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetMonitorInfoW(hmon, &mut mi) != 0 {
-            if px + menu_w > mi.rcWork.right - 4 { px = (mi.rcWork.right - menu_w - 4).max(mi.rcWork.left + 4); }
-            if py + menu_h > mi.rcWork.bottom - 4 { py = (screen_y - menu_h).max(mi.rcWork.top + 4); }
-            if px < mi.rcWork.left + 4 { px = mi.rcWork.left + 4; }
-        }
+    if let Some(mi) = monitor_info_from_point(POINT { x: screen_x, y: screen_y }) {
+        if px + menu_w > mi.rcWork.right - 4 { px = (mi.rcWork.right - menu_w - 4).max(mi.rcWork.left + 4); }
+        if py + menu_h > mi.rcWork.bottom - 4 { py = (screen_y - menu_h).max(mi.rcWork.top + 4); }
+        if px < mi.rcWork.left + 4 { px = mi.rcWork.left + 4; }
     }
 
     let mut st = Box::new(MenuState {
@@ -517,10 +513,7 @@ pub unsafe fn show_popup_menu(owner_hwnd: HWND, screen_x: i32, screen_y: i32, mi
 
 /// Clamps a popup/popover rectangle inside the work area of the monitor containing `anchor`.
 pub fn clamp_to_work_area(anchor: POINT, w: i32, h: i32, preferred: POINT) -> POINT {
-    let hmon = unsafe { MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST) };
-    if hmon == 0 { return preferred; }
-    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    if unsafe { GetMonitorInfoW(hmon, &mut mi) } == 0 { return preferred; }
+    let Some(mi) = monitor_info_from_point(anchor) else { return preferred };
     POINT {
         x: preferred.x.clamp(mi.rcWork.left + 8, (mi.rcWork.right - w - 8).max(mi.rcWork.left + 8)),
         y: preferred.y.clamp(mi.rcWork.top + 8, (mi.rcWork.bottom - h - 8).max(mi.rcWork.top + 8)),

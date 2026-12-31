@@ -84,6 +84,27 @@ impl Drop for IniMutexGuard {
     }
 }
 
+fn map_upsert_kv(
+    sections: &mut BTreeMap<CiKey, BTreeMap<CiKey, String>>,
+    section: &str,
+    key: &str,
+    value: &str,
+) -> bool {
+    let sk = CiStr::new(section);
+    if !sections.contains_key(sk) {
+        sections.insert(CiKey(section.to_string()), BTreeMap::new());
+    }
+    let map = sections.get_mut(sk).unwrap();
+    if let Some(existing) = map.get_mut(CiStr::new(key)) {
+        if existing.as_str() == value { return false; }
+        existing.clear();
+        existing.push_str(value);
+    } else {
+        map.insert(CiKey(key.to_string()), value.to_string());
+    }
+    true
+}
+
 fn parse_ini_bytes(bytes: &[u8]) -> BTreeMap<CiKey, BTreeMap<CiKey, String>> {
     let mut sections: BTreeMap<CiKey, BTreeMap<CiKey, String>> = BTreeMap::new();
     let text = String::from_utf8_lossy(bytes);
@@ -105,17 +126,7 @@ fn parse_ini_bytes(bytes: &[u8]) -> BTreeMap<CiKey, BTreeMap<CiKey, String>> {
         if let Some((k, v)) = line.split_once('=') {
             let (k, v) = (k.trim(), v.trim());
             if !k.is_empty() {
-                let sk = CiStr::new(&current);
-                if !sections.contains_key(sk) {
-                    sections.insert(CiKey(current.clone()), BTreeMap::new());
-                }
-                let map = sections.get_mut(sk).unwrap();
-                if let Some(existing) = map.get_mut(CiStr::new(k)) {
-                    existing.clear();
-                    existing.push_str(v);
-                } else {
-                    map.insert(CiKey(k.to_string()), v.to_string());
-                }
+                map_upsert_kv(&mut sections, &current, k, v);
             }
         }
     }
@@ -171,19 +182,6 @@ impl IniStore {
         }
     }
 
-    #[inline]
-    fn upsert_kv(&mut self, section: &str, key: &str, value: &str) -> bool {
-        let map = self.ensure_section_mut(section);
-        if let Some(existing) = map.get_mut(CiStr::new(key)) {
-            if existing.as_str() == value { return false; }
-            existing.clear();
-            existing.push_str(value);
-        } else {
-            map.insert(CiKey(key.to_string()), value.to_string());
-        }
-        true
-    }
-
     fn read_disk_snapshot(path: &Path) -> Result<(BTreeMap<CiKey, BTreeMap<CiKey, String>>, Option<(SystemTime, u64)>), ErrorKind> {
         let mut file = File::open(path).map_err(|e| e.kind())?;
         let stamp = file.metadata().ok().and_then(|m| Self::stamp(&m));
@@ -221,15 +219,6 @@ impl IniStore {
         }
         self.reload();
         true
-    }
-
-    #[inline]
-    fn ensure_section_mut(&mut self, section: &str) -> &mut BTreeMap<CiKey, String> {
-        let key = CiStr::new(section);
-        if !self.sections.contains_key(key) {
-            self.sections.insert(CiKey(section.to_string()), BTreeMap::new());
-        }
-        self.sections.get_mut(key).unwrap()
     }
 
     pub fn section_names(&self) -> Vec<String> { self.sections.keys().map(|k| k.as_str().to_string()).collect() }
@@ -271,19 +260,9 @@ impl IniStore {
 
     pub fn set(&mut self, section: &str, key: &str, value: &str) {
         let (sec, k, v) = (Self::sanitize(section), Self::sanitize(key), Self::sanitize(value));
-        if self.upsert_kv(&sec, &k, &v) {
+        if map_upsert_kv(&mut self.sections, &sec, &k, &v) {
             self.removed_sections.remove(CiStr::new(&sec));
-            let s_ref = CiStr::new(&sec);
-            if !self.dirty_keys.contains_key(s_ref) {
-                self.dirty_keys.insert(CiKey(sec.clone()), BTreeMap::new());
-            }
-            let dk = self.dirty_keys.get_mut(s_ref).unwrap();
-            if let Some(ex) = dk.get_mut(CiStr::new(&k)) {
-                ex.clear();
-                ex.push_str(&v);
-            } else {
-                dk.insert(CiKey(k), v);
-            }
+            map_upsert_kv(&mut self.dirty_keys, &sec, &k, &v);
             self.dirty = true;
         }
     }
@@ -311,18 +290,8 @@ impl IniStore {
                         merged.remove(CiStr::new(sec.as_str()));
                     }
                     for (sec, kvs) in &self.dirty_keys {
-                        let sk = CiStr::new(sec.as_str());
-                        if !merged.contains_key(sk) {
-                            merged.insert(sec.clone(), BTreeMap::new());
-                        }
-                        let dst = merged.get_mut(sk).unwrap();
                         for (k, v) in kvs {
-                            if let Some(ex) = dst.get_mut(CiStr::new(k.as_str())) {
-                                ex.clear();
-                                ex.push_str(v);
-                            } else {
-                                dst.insert(k.clone(), v.clone());
-                            }
+                            map_upsert_kv(&mut merged, sec.as_str(), k.as_str(), v);
                         }
                     }
                     self.sections = merged;

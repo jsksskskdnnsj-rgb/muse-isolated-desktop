@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod com_rdp;
+mod commands;
 mod d2d;
 mod dialogs;
 mod ini_store;
@@ -319,7 +320,7 @@ fn run_self_test(log_path: Option<&str>) -> i32 {
         && com_rdp::parse_host_port(":3390") == (String::new(), None)
         && com_rdp::parse_host_port("host: 3390") == ("host".into(), Some(3390))
         && com_rdp::parse_host_port("host:99999").1.is_none();
-    let tab_bounds_safe = {
+    let (tab_bounds_safe, tab_overflow_ok, narrow_session_ok, tab_ctx_ok) = {
         let mut ts = tab_strip::TabStrip::new();
         let many: Vec<tab_strip::TabEntry> = (1..=10).map(|i| tab_strip::TabEntry {
             id: i, title: format!("Tab-{i}"), is_new_page: i == 1, connected_state: 1,
@@ -327,9 +328,23 @@ fn run_self_test(log_path: Option<&str>) -> i32 {
         }).collect();
         ts.sync_tabs(many.clone(), 5, 360, false);
         let (r360, rx360) = ts.debug_max_tab_right_and_rx();
+        ts.sync_tabs(many.clone(), 5, 480, false);
+        let (r480, rx480) = ts.debug_max_tab_right_and_rx();
+        let (ov480, _) = ts.debug_has_overflow_and_compact();
+        ts.sync_tabs(many.clone(), 5, 600, true);
+        let (r600, rx600) = ts.debug_max_tab_right_and_rx();
+        let (_, compact600) = ts.debug_has_overflow_and_compact();
         ts.sync_tabs(many, 5, 1180, true);
         let (r1180, rx1180) = ts.debug_max_tab_right_and_rx();
-        r360 <= rx360 + 0.5 && r1180 <= rx1180 + 0.5
+        let ctx_ok = ts.debug_first_tab_center().is_some_and(|(id, cx, cy)| {
+            ts.on_click_up(cx, cy, true, false) == tab_strip::TitlebarAction::TabContextMenu(id)
+        });
+        (
+            r360 <= rx360 + 0.5 && r480 <= rx480 + 0.5 && r600 <= rx600 + 0.5 && r1180 <= rx1180 + 0.5,
+            ov480 && r480 <= rx480 + 0.5,
+            compact600 && r600 <= rx600 + 0.5,
+            ctx_ok,
+        )
     };
     let pure_d2d_icon = {
         let ic = theme::IconCache::new();
@@ -343,7 +358,8 @@ fn run_self_test(log_path: Option<&str>) -> i32 {
 
     let expected_user = current_username();
     let ok = d2d_ok && dwrite_ok && d2d_w > 50.0 && d2d_px
-        && port_parse && tab_bounds_safe && pure_d2d_icon && zero_gdiplus && reason_ok && manifest_ok
+        && port_parse && tab_bounds_safe && tab_overflow_ok && narrow_session_ok && tab_ctx_ok
+        && pure_d2d_icon && zero_gdiplus && reason_ok && manifest_ok
         && r.start_new && r.default_light && r.theme_toggle && r.tray_hide && r.tray_pop && r.tray_restore
         && r.child_sess == Some(true) && r.child_user == expected_user && r.w1 == 1920 && r.h1 == 1080 && r.audio == Some(2)
         && r.clip == Some(true) && r.locked && r.ghost && r.mini_no_cap && r.no_cap_ever
@@ -352,9 +368,9 @@ fn run_self_test(log_path: Option<&str>) -> i32 {
         && ini_saved && diag_ok;
     let (ws_mb, priv_mb, gdi_cnt, usr_cnt, hnd_cnt) = sample_self_process_metrics();
     write_log(&format!(
-        "{} D2D={} DWrite={} D2dPx={} D2dW={:.1} ZeroGdiplus={} ManifestOk={} PortParse={} TabBoundsSafe={} PureD2dIcon={} ReasonText={} StartNewPage={} DefaultLight={} ThemeToggle={} TrayHide={} TrayPop={} TrayRestore={} ChildSess={:?} ChildUser={} Res={}x{} Audio={:?} Clip={:?} Lock={} Ghost={} MiniBorderless={} NoCaptionEver={} ZeroNcInset={} ZeroWin7Blue={} KeepHandle={} TwoTabs={} ClosedToNewPage={} CloseMs={}ms ExitMs={}ms Remote={}/{} Ini={} Diag={} Sid={} | IdleWS={:.2}MB IdlePriv={:.2}MB Peak2TabWS={:.2}MB Peak2TabPriv={:.2}MB FinalWS={:.2}MB FinalPriv={:.2}MB GDI={} USER={} Handles={}",
+        "{} D2D={} DWrite={} D2dPx={} D2dW={:.1} ZeroGdiplus={} ManifestOk={} PortParse={} TabBoundsSafe={} TabOverflowOk={} NarrowSessionOk={} TabCtxOk={} PureD2dIcon={} ReasonText={} StartNewPage={} DefaultLight={} ThemeToggle={} TrayHide={} TrayPop={} TrayRestore={} ChildSess={:?} ChildUser={} Res={}x{} Audio={:?} Clip={:?} Lock={} Ghost={} MiniBorderless={} NoCaptionEver={} ZeroNcInset={} ZeroWin7Blue={} KeepHandle={} TwoTabs={} ClosedToNewPage={} CloseMs={}ms ExitMs={}ms Remote={}/{} Ini={} Diag={} Sid={} | IdleWS={:.2}MB IdlePriv={:.2}MB Peak2TabWS={:.2}MB Peak2TabPriv={:.2}MB FinalWS={:.2}MB FinalPriv={:.2}MB GDI={} USER={} Handles={}",
         if ok { "SELF_TEST_RS_OK" } else { "SELF_TEST_RS_WARN" },
-        d2d_ok, dwrite_ok, d2d_px, d2d_w, zero_gdiplus, manifest_ok, port_parse, tab_bounds_safe, pure_d2d_icon, reason_ok,
+        d2d_ok, dwrite_ok, d2d_px, d2d_w, zero_gdiplus, manifest_ok, port_parse, tab_bounds_safe, tab_overflow_ok, narrow_session_ok, tab_ctx_ok, pure_d2d_icon, reason_ok,
         r.start_new, r.default_light, r.theme_toggle, r.tray_hide, r.tray_pop, r.tray_restore, r.child_sess, r.child_user,
         r.w1, r.h1, r.audio, r.clip, r.locked, r.ghost, r.mini_no_cap, r.no_cap_ever, r.zero_nc_inset, r.zero_win7_blue, r.keep_hwnd, r.two_tabs,
         closed_to_new, close_ms, exit_ms, r.r_srv, r.r_usr, ini_saved, diag_ok, sid_str,
@@ -506,83 +522,64 @@ fn run_preview_capture(out_dir: &str) -> i32 {
     if ok { 0 } else { 2 }
 }
 
-fn check_no_win7_blue_top_strip(hwnd: win32::HWND) -> bool {
-    let mut pass = true;
+fn capture_window_dib(hwnd: win32::HWND, top_down: bool, flags: u32, with_prefs: bool) -> Option<(i32, i32, Vec<u8>)> {
+    let mut out = None;
     unsafe {
         let mut wr = RECT::default();
         win32::GetWindowRect(hwnd, &mut wr);
         let (w, h) = (wr.right - wr.left, wr.bottom - wr.top);
-        if w < 220 || h < 48 { return false; }
+        if w <= 0 || h <= 0 { return None; }
         let hdc = win32::GetDC(0);
         let mem = win32::CreateCompatibleDC(hdc);
         let mut bmi = BITMAPINFO::default();
         bmi.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default()
+            biWidth: w, biHeight: if top_down { -h } else { h }, biPlanes: 1, biBitCount: 32, ..Default::default()
         };
         let mut bits = std::ptr::null_mut();
         let bmp = win32::CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, 0, 0);
         if bmp != 0 && !bits.is_null() {
             let old = win32::SelectObject(mem, bmp);
-            PrintWindow(hwnd, mem, 0); // full window including any non-client frame
-            let px = std::slice::from_raw_parts(bits as *const u8, (w as usize) * (h as usize) * 4);
-            let mut blue_hits = 0usize;
-            for y in 0..5usize {
-                for x in 42usize..(w as usize - 150) {
-                    let i = (y * w as usize + x) * 4;
-                    let (b, g, r) = (px[i] as i32, px[i + 1] as i32, px[i + 2] as i32);
-                    if b > r + 25 && b > g + 15 { blue_hits += 1; }
-                }
-            }
-            if blue_hits > 12 { pass = false; }
-            win32::SelectObject(mem, old);
-            win32::DeleteObject(bmp);
-        }
-        win32::DeleteDC(mem);
-        win32::ReleaseDC(0, hdc);
-    }
-    pass
-}
-
-fn capture_hwnd_bmp(hwnd: win32::HWND, path: &Path, with_prefs: bool) -> bool {
-    let mut ok = false;
-    unsafe {
-        let mut wr = RECT::default();
-        win32::GetWindowRect(hwnd, &mut wr);
-        let (w, h) = (wr.right - wr.left, wr.bottom - wr.top);
-        if w <= 0 || h <= 0 { return false; }
-        let hdc = win32::GetDC(0);
-        let mem = win32::CreateCompatibleDC(hdc);
-        let mut bmi = BITMAPINFO::default();
-        bmi.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w, biHeight: h, biPlanes: 1, biBitCount: 32, ..Default::default()
-        };
-        let mut bits = std::ptr::null_mut();
-        let bmp = win32::CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, 0, 0);
-        if bmp != 0 && !bits.is_null() {
-            let old = win32::SelectObject(mem, bmp);
-            // Full window capture (NO PW_CLIENTONLY!) so any legacy Win7 non-client bar is exposed truthfully
-            PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT);
+            PrintWindow(hwnd, mem, flags);
             if with_prefs {
                 with_state(hwnd, |st| st.composite_prefs_for_preview(mem));
             }
-            let px = (w as usize) * (h as usize) * 4;
-            let mut buf = Vec::with_capacity(54 + px);
-            buf.extend_from_slice(b"BM");
-            for v in [(54 + px) as u32, 0, 54, 40, w as u32, h as u32] { buf.extend_from_slice(&v.to_le_bytes()); }
-            buf.extend_from_slice(&1u16.to_le_bytes());
-            buf.extend_from_slice(&32u16.to_le_bytes());
-            buf.extend_from_slice(&0u32.to_le_bytes());
-            buf.extend_from_slice(&(px as u32).to_le_bytes());
-            buf.extend_from_slice(&[0u8; 16]);
-            buf.extend_from_slice(std::slice::from_raw_parts(bits as *const u8, px));
-            ok = fs::write(path, &buf).is_ok();
+            let len = (w as usize) * (h as usize) * 4;
+            out = Some((w, h, std::slice::from_raw_parts(bits as *const u8, len).to_vec()));
             win32::SelectObject(mem, old);
             win32::DeleteObject(bmp);
         }
         win32::DeleteDC(mem);
         win32::ReleaseDC(0, hdc);
     }
-    ok
+    out
+}
+
+fn check_no_win7_blue_top_strip(hwnd: win32::HWND) -> bool {
+    let Some((w, h, px)) = capture_window_dib(hwnd, true, 0, false) else { return false };
+    if w < 220 || h < 48 { return false; }
+    let mut blue_hits = 0usize;
+    for y in 0..5usize {
+        for x in 42usize..(w as usize - 150) {
+            let i = (y * w as usize + x) * 4;
+            let (b, g, r) = (px[i] as i32, px[i + 1] as i32, px[i + 2] as i32);
+            if b > r + 25 && b > g + 15 { blue_hits += 1; }
+        }
+    }
+    blue_hits <= 12
+}
+
+fn capture_hwnd_bmp(hwnd: win32::HWND, path: &Path, with_prefs: bool) -> bool {
+    // Full window capture (NO PW_CLIENTONLY!) so any legacy Win7 non-client bar is exposed truthfully
+    let Some((w, h, px)) = capture_window_dib(hwnd, false, PW_RENDERFULLCONTENT, with_prefs) else { return false };
+    let mut buf = Vec::with_capacity(54 + px.len());
+    buf.extend_from_slice(b"BM");
+    for v in [(54 + px.len()) as u32, 0, 54, 40, w as u32, h as u32] { buf.extend_from_slice(&v.to_le_bytes()); }
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&32u16.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&(px.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&[0u8; 16]);
+    buf.extend_from_slice(&px);
+    fs::write(path, &buf).is_ok()
 }

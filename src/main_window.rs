@@ -12,8 +12,10 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use crate::com_rdp::{self, RdpControlConfig};
+use crate::commands::{
+    self, CMD_NEW_TAB_PROMPT_PROFILE, CMD_OPEN_PROFILE_MANAGER,
+};
 use crate::d2d::D2dSurface;
-use crate::dialogs;
 use crate::ini_store::IniStore;
 use crate::model::{IconBadgeState, LaunchRequest, LaunchTargetKind, PRESETS, PRESET_LABELS, TIMER_MINUTES, TabSession};
 use crate::new_page::{self, CreateProfilePayload, WM_NEWPAGE_CREATE_PROFILE, WM_NEWPAGE_DELETE_PROFILE, WM_NEWPAGE_LAUNCH, WM_NEWPAGE_MANAGE};
@@ -22,21 +24,10 @@ use crate::strings::{self, t};
 use crate::system_state;
 use crate::tab_strip::{TITLEBAR_H, TabEntry, TabStrip, TitlebarAction, TitlebarChromeState};
 use crate::theme;
-use crate::ui_widgets::{MenuItem, SegmentedControl, ToggleSwitch, UiAnimator, show_popup_menu};
+use crate::ui_widgets::{SegmentedControl, ToggleSwitch, UiAnimator};
 use crate::win32::*;
 
 pub(crate) const WM_DEFERRED_CMD: u32 = WM_APP + 120;
-pub(crate) const CMD_OPEN_DIAGNOSTICS: usize = 1;
-const CMD_OPEN_PROFILE_MANAGER: usize = 2;
-const CMD_NEW_TAB_PROMPT_PROFILE: usize = 3;
-const CMD_DISABLE_CHILD_UAC: usize = 4;
-pub(crate) const CMD_SHOW_ACTIONS_MENU: usize = 5;
-pub(crate) const CMD_TRIGGER_RESTART: usize = 6;
-pub(crate) const CMD_EXIT_APP: usize = 7;
-const CMD_SHOW_BRAND_MENU: usize = 8;
-const CMD_SHOW_HEALTH_MENU: usize = 9;
-const CMD_SHOW_RES_MENU: usize = 10;
-const CMD_SHOW_ALERT: usize = 12;
 
 const TIMER_POLL: usize = 1001;
 const TIMER_RECONNECT: usize = 1002;
@@ -104,7 +95,7 @@ impl Default for LaunchOptions {
 }
 
 #[derive(Clone)]
-struct ClosedTabInfo {
+pub(crate) struct ClosedTabInfo {
     profile_name: String, is_remote_mode: bool, remote_host: String, remote_user: String,
     res_index: usize, timer_index: usize, smart_sizing: bool, mute_audio: bool,
     redirect_clipboard: bool, auto_reconnect: bool,
@@ -168,12 +159,12 @@ pub struct AppWindowState {
     pub(crate) toast_surf: D2dSurface,
     pub(crate) toast_text: String,
     pub(crate) toast_kind: ToastKind,
-    closed_tabs: Vec<ClosedTabInfo>,
-    pending_alerts: VecDeque<(String, u32)>,
+    pub(crate) closed_tabs: Vec<ClosedTabInfo>,
+    pub(crate) pending_alerts: VecDeque<(String, u32)>,
 
     title_surf: D2dSurface,
     pub(crate) tab_strip: TabStrip,
-    pending_profile_payload: Option<CreateProfilePayload>,
+    pub(crate) pending_profile_payload: Option<CreateProfilePayload>,
     next_tab_id: u32,
     pub(crate) animator: UiAnimator,
     pub(crate) is_mini_mode: bool,
@@ -184,15 +175,15 @@ pub struct AppWindowState {
     pre_ghost_opacity_pct: i32,
     pre_ghost_topmost: bool,
     tracking_mouse: bool,
-    tray_added: bool,
+    pub(crate) tray_added: bool,
     tray_balloon_shown: bool,
     last_badge: Option<IconBadgeState>,
     hotkeys_reg: [bool; 4],
     last_sys_query_ms: u64,
-    cached_child_enabled: bool,
-    cached_svc_running: bool,
-    cached_svc_text: String,
-    cached_child_sid: Option<u32>,
+    pub(crate) cached_child_enabled: bool,
+    pub(crate) cached_svc_running: bool,
+    pub(crate) cached_svc_text: String,
+    pub(crate) cached_child_sid: Option<u32>,
     last_window_title: String,
     next_slot_hint: u32,
     pending_reconnect_tab_id: Option<u32>,
@@ -254,7 +245,7 @@ impl AppWindowState {
 
     pub(crate) fn active_tab(&self) -> Option<&TabSession> { self.tabs.iter().find(|t| t.id == self.active_tab_id) }
     pub(crate) fn active_tab_mut(&mut self) -> Option<&mut TabSession> { let id = self.active_tab_id; self.tabs.iter_mut().find(|t| t.id == id) }
-    fn tab_by_id_mut(&mut self, id: u32) -> Option<&mut TabSession> { self.tabs.iter_mut().find(|t| t.id == id) }
+    pub(crate) fn tab_by_id_mut(&mut self, id: u32) -> Option<&mut TabSession> { self.tabs.iter_mut().find(|t| t.id == id) }
     fn is_active_new_page(&self) -> bool { self.active_tab().map(|t| t.is_new_page).unwrap_or(true) }
     pub(crate) fn any_tab_connected(&self) -> bool { self.tabs.iter().any(|t| t.connected_state == 1) }
 
@@ -437,6 +428,15 @@ impl AppWindowState {
         }
     }
 
+    pub(crate) fn close_other_tabs(&mut self, keep_id: u32) {
+        if !self.tabs.iter().any(|t| t.id == keep_id) { return; }
+        let others: Vec<u32> = self.tabs.iter().filter(|t| t.id != keep_id).map(|t| t.id).collect();
+        self.switch_to_tab(keep_id);
+        for id in others {
+            self.close_tab(id);
+        }
+    }
+
     fn push_closed_tab_snapshot(&mut self, id: u32) {
         if let Some(t) = self.tabs.iter().find(|t| t.id == id).filter(|t| !t.is_new_page) {
             if self.closed_tabs.len() >= 12 { self.closed_tabs.remove(0); }
@@ -567,7 +567,7 @@ impl AppWindowState {
         system_state::set_keep_awake(self.switches[Sw::KEEPAWAKE].checked && self.any_tab_connected());
     }
 
-    fn refresh_system_cache(&mut self) {
+    pub(crate) fn refresh_system_cache(&mut self) {
         self.last_sys_query_ms = unsafe { GetTickCount64() };
         self.cached_child_enabled = system_state::is_child_session_enabled();
         (self.cached_svc_running, self.cached_svc_text) = system_state::get_term_service_state_text();
@@ -700,9 +700,9 @@ impl AppWindowState {
 
     pub(crate) fn snap_window_to_corner(&self, c: usize) {
         if self.opts.headless_test { return; }
-        let hm = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let area = if hm != 0 && unsafe { GetMonitorInfoW(hm, &mut mi) != 0 } { mi.rcWork } else { rc(0, 0, unsafe { GetSystemMetrics(SM_CXSCREEN) }, unsafe { GetSystemMetrics(SM_CYSCREEN) }) };
+        let area = monitor_info_from_window(self.hwnd)
+            .map(|mi| mi.rcWork)
+            .unwrap_or_else(|| rc(0, 0, unsafe { GetSystemMetrics(SM_CXSCREEN) }, unsafe { GetSystemMetrics(SM_CYSCREEN) }));
         let mut wr = RECT::default();
         unsafe { GetWindowRect(self.hwnd, &mut wr); }
         let x = if c == 2 || c == 3 { area.left + 12 } else { area.right - (wr.right - wr.left) - 12 };
@@ -712,7 +712,7 @@ impl AppWindowState {
 
     fn queue_alert(&mut self, msg: impl Into<String>, flags: u32) {
         self.pending_alerts.push_back((msg.into(), flags));
-        unsafe { PostMessageW(self.hwnd, WM_DEFERRED_CMD, CMD_SHOW_ALERT, 0); }
+        commands::post_alert(self.hwnd);
     }
 
     pub fn apply_ghost_mode(&mut self, enable: bool) {
@@ -975,12 +975,7 @@ impl AppWindowState {
         // Release GPU/D2D surfaces while hidden to minimize resident memory
         self.hide_tooltip();
         self.hide_toast();
-        self.title_surf.release_resources();
-        self.prefs_surf.release_resources();
-        self.mini_hud_surf.release_resources();
-        self.tray_pop_surf.release_resources();
-        self.tip_surf.release_resources();
-        self.toast_surf.release_resources();
+        self.release_all_surfaces();
         for tab in &self.tabs {
             if tab.new_page_hwnd != 0 { new_page::release_render_resources(tab.new_page_hwnd); }
         }
@@ -1028,7 +1023,16 @@ impl AppWindowState {
         else { unsafe { SetWindowPos(self.hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } }
     }
 
-    fn find_next_window_profile(&mut self) -> String {
+    fn release_all_surfaces(&mut self) {
+        self.title_surf.release_resources();
+        self.prefs_surf.release_resources();
+        self.mini_hud_surf.release_resources();
+        self.tray_pop_surf.release_resources();
+        self.tip_surf.release_resources();
+        self.toast_surf.release_resources();
+    }
+
+    pub(crate) fn find_next_window_profile(&mut self) -> String {
         self.ini.reload_if_changed();
         for n in self.next_slot_hint..100 {
             let cand = format!("win{n}");
@@ -1037,7 +1041,7 @@ impl AppWindowState {
         format!("win{}", unsafe { GetTickCount64() } % 100000)
     }
 
-    fn launch_profile_window(&self, profile: &str, auto_connect: bool, host: Option<&str>, user: Option<&str>, res: Option<usize>) {
+    pub(crate) fn launch_profile_window(&self, profile: &str, auto_connect: bool, host: Option<&str>, user: Option<&str>, res: Option<usize>) {
         if let Ok(exe) = std::env::current_exe() {
             let mut cmd = std::process::Command::new(exe);
             cmd.arg("--profile").arg(profile);
@@ -1106,9 +1110,8 @@ fn detach_host_snapshot(t: &TabSession) -> Option<RetiredHost> {
 fn detach_tab_rdp_host(t: &mut TabSession) -> Option<RetiredHost> { let rh = detach_host_snapshot(t)?; (t.host_hwnd, t.rdp_dispatch, t.atl_container) = (0, 0, 0); Some(rh) }
 fn compute_tab_title(prof: &str, rm: bool, host: &str) -> String { if !rm && prof.eq_ignore_ascii_case("default") { t("本机隔离桌面", "Local Desktop").into() } else if !host.is_empty() { host.into() } else { prof.into() } }
 fn is_rect_on_any_screen(r: RECT) -> bool {
-    let hm = unsafe { MonitorFromPoint(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }, MONITOR_DEFAULTTONEAREST) };
-    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    hm != 0 && unsafe { GetMonitorInfoW(hm, &mut mi) != 0 } && r.right.min(mi.rcWork.right) - r.left.max(mi.rcWork.left) >= 100 && r.bottom.min(mi.rcWork.bottom) - r.top.max(mi.rcWork.top) >= 80
+    let Some(mi) = monitor_info_from_point(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }) else { return false };
+    r.right.min(mi.rcWork.right) - r.left.max(mi.rcWork.left) >= 100 && r.bottom.min(mi.rcWork.bottom) - r.top.max(mi.rcWork.top) >= 80
 }
 pub(crate) unsafe fn state_mut<'a>(hwnd: HWND) -> Option<&'a mut AppWindowState> {
     let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppWindowState;
@@ -1189,10 +1192,8 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isi
         }
         WM_NCCALCSIZE => {
             if wp != 0 && IsZoomed(hwnd) != 0 {
-                let ncc = &mut *(lp as *mut NCCALCSIZE_PARAMS);
-                let hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-                if hm != 0 && GetMonitorInfoW(hm, &mut mi) != 0 {
+                if let Some(mi) = monitor_info_from_window(hwnd) {
+                    let ncc = &mut *(lp as *mut NCCALCSIZE_PARAMS);
                     ncc.rgrc[0] = mi.rcWork;
                 }
             }
@@ -1313,9 +1314,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isi
         WM_GETMINMAXINFO => {
             let m = &mut *(lp as *mut MINMAXINFO);
             (m.ptMinTrackSize.x, m.ptMinTrackSize.y) = (360, 240);
-            let hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            if hm != 0 && GetMonitorInfoW(hm, &mut mi) != 0 {
+            if let Some(mi) = monitor_info_from_window(hwnd) {
                 m.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
                 m.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
                 m.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
@@ -1388,7 +1387,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isi
                     st.tab_strip.on_click_up(x, y, msg == WM_RBUTTONUP, msg == WM_MBUTTONUP)
                 })
             }).unwrap_or(TitlebarAction::None);
-            handle_titlebar_action(hwnd, act);
+            commands::handle_titlebar_action(hwnd, act);
             0
         }
         WM_KEYDOWN => {
@@ -1486,7 +1485,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isi
             }
             0
         }
-        WM_DEFERRED_CMD => { handle_deferred_cmd(hwnd, wp); 0 }
+        WM_DEFERRED_CMD => { commands::handle_deferred_cmd(hwnd, wp, lp); 0 }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -1529,12 +1528,7 @@ unsafe extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wp: usize, lp: isi
                 let ids: Vec<u32> = st.tabs.iter().map(|t| t.id).collect();
                 for id in ids { st.disconnect_tab(id, true, false, true); }
                 while let Some(rh) = st.retired_hosts.pop_front() { com_rdp::release_rdp_host(rh.host_hwnd, rh.rdp_dispatch, rh.atl_container, true); }
-                st.title_surf.release_resources();
-                st.prefs_surf.release_resources();
-                st.mini_hud_surf.release_resources();
-                st.tray_pop_surf.release_resources();
-                st.tip_surf.release_resources();
-                st.toast_surf.release_resources();
+                st.release_all_surfaces();
             }
             PostQuitMessage(0);
             0
@@ -1572,206 +1566,6 @@ unsafe fn handle_close_request(hwnd: HWND) -> bool {
         return true;
     }
     false
-}
-
-unsafe fn handle_titlebar_action(hwnd: HWND, act: TitlebarAction) {
-    match act {
-        TitlebarAction::None => {}
-        TitlebarAction::BrandMenu => { PostMessageW(hwnd, WM_DEFERRED_CMD, CMD_SHOW_BRAND_MENU, 0); }
-        TitlebarAction::SelectTab(id) => if let Some(st) = state_mut(hwnd) { st.switch_to_tab(id); },
-        TitlebarAction::CloseTab(id) => if let Some(st) = state_mut(hwnd) { st.close_tab(id); },
-        TitlebarAction::NewTab => if let Some(st) = state_mut(hwnd) { st.open_new_page_tab(); },
-        TitlebarAction::NewWindow => if let Some(st) = state_mut(hwnd) { let p = st.find_next_window_profile(); st.launch_profile_window(&p, false, None, None, None); },
-        TitlebarAction::SessionResMenu => { PostMessageW(hwnd, WM_DEFERRED_CMD, CMD_SHOW_RES_MENU, 0); }
-        TitlebarAction::SessionLock => if let Some(st) = state_mut(hwnd) { st.toggle_input_lock(); },
-        TitlebarAction::SessionGhost => if let Some(st) = state_mut(hwnd) { let n = !st.ghost_on; st.apply_ghost_mode(n); },
-        TitlebarAction::SessionMini => if let Some(st) = state_mut(hwnd) { let n = !st.is_mini_mode; st.toggle_mini_mode(n); },
-        TitlebarAction::SessionDisconnect => if let Some(st) = state_mut(hwnd) {
-            let id = st.active_tab_id;
-            st.disconnect_tab(id, true, true, false);
-            st.reset_tab_to_new_page(id);
-            st.switch_to_tab(id);
-        },
-        TitlebarAction::HealthMenu => { PostMessageW(hwnd, WM_DEFERRED_CMD, CMD_SHOW_HEALTH_MENU, 0); }
-        TitlebarAction::ToggleTheme => if let Some(st) = state_mut(hwnd) { let n = !theme::is_dark(); st.set_dark_theme(n); },
-        TitlebarAction::ToggleOptions => if let Some(st) = state_mut(hwnd) {
-            if !st.prefs_visible && unsafe { GetTickCount64() }.saturating_sub(st.prefs_closed_at) < 220 {
-                return;
-            }
-            let n = !st.prefs_visible;
-            st.toggle_prefs_popover(n);
-        },
-        TitlebarAction::MinimizeToTray => if let Some(st) = state_mut(hwnd) { st.minimize_to_tray(); },
-        TitlebarAction::WinMinimize => if let Some(st) = state_mut(hwnd) {
-            if st.switches[Sw::TRAYMIN].checked && st.tray_added {
-                st.minimize_to_tray();
-            } else {
-                unsafe { ShowWindow(hwnd, SW_MINIMIZE); }
-            }
-        },
-        TitlebarAction::WinMaximize => unsafe {
-            ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE });
-        },
-        TitlebarAction::WinClose => unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0); },
-    }
-}
-
-unsafe fn handle_deferred_cmd(hwnd: HWND, cmd: usize) {
-    match cmd {
-        CMD_SHOW_BRAND_MENU => {
-            let Some((ax, ay)) = state_mut(hwnd).map(|st| st.tab_strip.brand_anchor()) else { return };
-            let mut pt = POINT { x: ax, y: ay + 2 }; ClientToScreen(hwnd, &mut pt);
-            let items = [
-                MenuItem::item(1, t("新建工作页 (Tab)", "New Workspace Tab"), false),
-                MenuItem::item(2, t("新建独立窗口", "New Window"), false),
-                MenuItem::item(3, t("管理已保存预设...", "Manage Profiles..."), false),
-                MenuItem::separator(),
-                MenuItem::item(4, t("打开程序目录", "Open App Folder"), false),
-                MenuItem::danger_item(5, t("彻底退出程序", "Exit Completely")),
-            ];
-            if let Some(pick) = show_popup_menu(hwnd, pt.x, pt.y, 196, &items) {
-                match pick {
-                    1 => if let Some(st) = state_mut(hwnd) { st.open_new_page_tab(); },
-                    2 => if let Some(st) = state_mut(hwnd) { let p = st.find_next_window_profile(); st.launch_profile_window(&p, false, None, None, None); },
-                    3 => { PostMessageW(hwnd, WM_DEFERRED_CMD, CMD_OPEN_PROFILE_MANAGER, 0); }
-                    4 => { let _ = std::process::Command::new("explorer.exe").arg(current_exe_dir()).spawn(); }
-                    5 => { PostMessageW(hwnd, WM_DEFERRED_CMD, CMD_EXIT_APP, 0); }
-                    _ => {}
-                }
-            }
-        }
-        CMD_SHOW_HEALTH_MENU => {
-            let Some((ax, ay, ce, sr, stxt, sid, ntabs)) = state_mut(hwnd).map(|st| {
-                st.refresh_system_cache();
-                let (ax, ay) = st.tab_strip.health_anchor();
-                (ax, ay, st.cached_child_enabled, st.cached_svc_running, st.cached_svc_text.clone(), st.cached_child_sid, st.tabs.len())
-            }) else { return };
-            let mut pt = POINT { x: ax - 210, y: ay + 2 }; ClientToScreen(hwnd, &mut pt);
-            let sid_s = sid.map(|s| s.to_string()).unwrap_or_else(|| "-".into());
-            let items = [
-                MenuItem::item(1, &format!("{} {}", t("子会话:", "Child Session:"), if ce { t("已启用", "On") } else { t("未启用", "Off") }), ce),
-                MenuItem::item(2, &format!("TermService: {stxt} · SID {sid_s}"), sr),
-                MenuItem::item(3, &format!("{} {ntabs}", t("打开标签页:", "Open tabs:")), false),
-                MenuItem::separator(),
-                MenuItem::item(4, t("开启子会话支持 (UAC)", "Enable Child Session (UAC)"), false),
-                MenuItem::item(5, t("打开环境诊断...", "Open Diagnostics..."), false),
-            ];
-            if let Some(pick) = show_popup_menu(hwnd, pt.x, pt.y, 224, &items) {
-                match pick {
-                    4 => { let _ = system_state::run_elevated_action(hwnd, "--enable-child-session"); if let Some(st) = state_mut(hwnd) { st.refresh_system_cache(); st.invalidate_chrome(); } }
-                    5 => { PostMessageW(hwnd, WM_DEFERRED_CMD, CMD_OPEN_DIAGNOSTICS, 0); }
-                    _ => {}
-                }
-            }
-        }
-        CMD_SHOW_RES_MENU => {
-            let Some((ax, ay, cur)) = state_mut(hwnd).map(|st| {
-                let (ax, ay) = st.tab_strip.res_anchor();
-                (ax, ay, st.active_tab().map(|t| t.res_index).unwrap_or(1))
-            }) else { return };
-            let mut pt = POINT { x: ax, y: ay }; ClientToScreen(hwnd, &mut pt);
-            let items: Vec<MenuItem> = PRESETS.iter().enumerate().map(|(i, (w, h))| MenuItem::item(i + 1, &format!("{w}×{h}"), i == cur)).collect();
-            if let Some(pick) = show_popup_menu(hwnd, pt.x, pt.y, 136, &items) {
-                let idx = pick - 1;
-                if let Some(st) = state_mut(hwnd) {
-                    if let Some(tab) = st.active_tab_mut() {
-                        if tab.connected_state == 1 && tab.rdp_dispatch != 0 {
-                            let (tw, th) = PRESETS[idx];
-                            if com_rdp::rdp_update_display_settings(tab.rdp_dispatch, tw, th).is_ok() { tab.res_index = idx; }
-                        } else { tab.res_index = idx; }
-                    }
-                    st.invalidate_chrome();
-                }
-            }
-        }
-        CMD_TRIGGER_RESTART => if let Some(st) = state_mut(hwnd) {
-            if let Some(id) = st.active_tab().filter(|t| !t.is_new_page).map(|t| t.id) {
-                let was_c = st.tab_by_id_mut(id).map(|t| { t.reconnect_attempts = 0; t.active_child_session_mode }).unwrap_or(false);
-                st.disconnect_tab(id, true, true, true);
-                if was_c { system_state::logoff_existing_child_session(1500); }
-                st.connect_tab(id);
-            }
-        },
-        CMD_OPEN_DIAGNOSTICS => {
-            let Some((hinst, icon)) = state_mut(hwnd).map(|st| (st.hinst, st.icons.window_icon)) else { return };
-            dialogs::show_diagnostics_dialog(hwnd, hinst, icon, system_state::build_diagnostic_report);
-        }
-        CMD_DISABLE_CHILD_UAC => {
-            let _ = system_state::run_elevated_action(hwnd, "--disable-child-session");
-            if let Some(st) = state_mut(hwnd) { st.refresh_system_cache(); st.invalidate_chrome(); }
-        }
-        CMD_NEW_TAB_PROMPT_PROFILE => {
-            let Some((hinst, def, payload)) = state_mut(hwnd).map(|st| {
-                let pl = st.pending_profile_payload.take();
-                let d = st.find_next_window_profile();
-                (st.hinst, d, pl)
-            }) else { return };
-            // Borrow ended BEFORE modal dialog loop (zero re-entrant &mut AppWindowState aliasing)
-            if let Some(name) = dialogs::show_prompt_profile_dialog(hwnd, hinst, &def) {
-                if let Some(st) = state_mut(hwnd) {
-                    st.ini.set_i32(&name, "Mode", 1);
-                    if let Some(pl) = payload {
-                        st.ini.set(&name, "RemoteHost", &pl.host);
-                        if !pl.user.is_empty() { st.ini.set(&name, "RemoteUser", &pl.user); }
-                        st.ini.set_i32(&name, "ResIndex", pl.res_index.min(PRESETS.len() - 1) as i32);
-                    }
-                    st.ini.save(false);
-                    for tab in &st.tabs { if tab.new_page_hwnd != 0 { new_page::refresh_presets(tab.new_page_hwnd, &mut st.ini, true); } }
-                    st.show_toast(&format!("{}: {name}", t("已保存预设", "Saved profile")), ToastKind::Success);
-                }
-            }
-        },
-        CMD_OPEN_PROFILE_MANAGER => {
-            let Some((hinst, icon, cur_prof)) = state_mut(hwnd).map(|st| (st.hinst, st.icons.window_icon, st.opts.profile_name.clone())) else { return };
-            let mut local_ini = crate::ini_store::IniStore::new(current_exe_dir().join("PipDesktop.ini"));
-            let chosen = dialogs::show_profiles_dialog(hwnd, hinst, icon, &mut local_ini, &cur_prof);
-            if let Some(st) = state_mut(hwnd) {
-                st.ini.reload();
-                for tab in &st.tabs { if tab.new_page_hwnd != 0 { new_page::refresh_presets(tab.new_page_hwnd, &mut st.ini, true); } }
-                if let Some(p) = chosen { st.launch_profile_window(&p, true, None, None, None); }
-            }
-        },
-        CMD_SHOW_ACTIONS_MENU => {
-            let mut pt = POINT::default(); GetCursorPos(&mut pt);
-            let user = current_username();
-            let items = [
-                MenuItem::item(1, t("打开子桌面开始菜单 (Win)", "Send Start Menu (Win)"), false),
-                MenuItem::item(2, t("切换子桌面窗口 (AppSwitch)", "Send App Switcher"), false),
-                MenuItem::item(3, t("打开子桌面通知中心", "Send Action Center"), false),
-                MenuItem::separator(),
-                MenuItem::item(4, &format!("{} ({user})", t("复制本机用户名", "Copy Username")), false),
-                MenuItem::item(5, t("打开程序目录", "Open App Folder"), false),
-                MenuItem::separator(),
-                MenuItem::item(6, t("关闭系统子会话开关 (UAC)", "Disable Child Sessions (UAC)"), false),
-                MenuItem::danger_item(7, t("彻底退出程序", "Exit Completely")),
-            ];
-            if let Some(pick) = show_popup_menu(hwnd, pt.x, pt.y, 224, &items) {
-                match pick {
-                    1..=3 => {
-                        let d = state_mut(hwnd).and_then(|st| st.active_tab()).filter(|t| t.connected_state == 1).map(|t| t.rdp_dispatch).unwrap_or(0);
-                        if d != 0 { let _ = com_rdp::rdp_send_remote_action(d, (pick + 2) as i32); }
-                        else { msg_box(hwnd, t("请先连接桌面后再发送快捷操作。", "Connect to a desktop first."), "PipDesktop", MB_OK | MB_ICONINFORMATION); }
-                    }
-                    4 => {
-                        copy_text_to_clipboard(&user);
-                        if let Some(st) = state_mut(hwnd) { st.show_toast(&format!("{}: {user}", t("已复制用户名", "Copied username")), ToastKind::Success); }
-                    }
-                    5 => { let _ = std::process::Command::new("explorer.exe").arg(current_exe_dir()).spawn(); }
-                    6 => { PostMessageW(hwnd, WM_DEFERRED_CMD, CMD_DISABLE_CHILD_UAC, 0); }
-                    7 => { PostMessageW(hwnd, WM_DEFERRED_CMD, CMD_EXIT_APP, 0); }
-                    _ => {}
-                }
-            }
-        }
-        CMD_SHOW_ALERT => {
-            let alert = state_mut(hwnd).and_then(|st| st.pending_alerts.pop_front());
-            if let Some((text, flags)) = alert {
-                msg_box(hwnd, &text, "PipDesktop", flags);
-            }
-        }
-        CMD_EXIT_APP => { if let Some(st) = state_mut(hwnd) { st.force_exit = true; } SendMessageW(hwnd, WM_CLOSE, 0, 0); }
-        _ => {}
-    }
 }
 
 pub fn create_main_window(opts: LaunchOptions) -> HWND {
@@ -1830,7 +1624,6 @@ pub fn run_message_loop() -> i32 {
 unsafe fn GetAncestor_root_main(mut h: HWND) -> HWND {
     let cls_target = to_wide("PipDesktopMain");
     let mut buf = [0u16; 32];
-    extern "system" { fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32; }
     while h != 0 {
         let len = GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) as usize;
         if len > 0 && buf[..len] == cls_target[..len] { return h; }
@@ -1841,7 +1634,6 @@ unsafe fn GetAncestor_root_main(mut h: HWND) -> HWND {
 
 unsafe fn is_edit_hwnd(h: HWND) -> bool {
     if h == 0 { return false; }
-    extern "system" { fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32; }
     let mut buf = [0u16; 16];
     let len = GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) as usize;
     len == 4

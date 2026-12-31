@@ -16,11 +16,10 @@ use crate::win32::{
     BeginPaint, CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CallWindowProcW,
     CreateSolidBrush, CreateWindowExW, DefWindowProcW, DeleteObject, DestroyWindow,
     DispatchMessageW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, EnableWindow, EndPaint,
-    GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetDpiForWindow, GetMessageW, GetMonitorInfoW,
+    GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetDpiForWindow, GetMessageW,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HBRUSH, HDC, HFONT, HICON, HINSTANCE,
     HWND, IDC_ARROW, InvalidateRect, IsChild, IsWindow, IsWindowEnabled, IsWindowVisible,
-    KillTimer, LoadCursorW, MB_ICONINFORMATION, MB_OK, MINMAXINFO, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MSG, MonitorFromPoint, MonitorFromWindow, MoveWindow, OPAQUE,
+    KillTimer, LoadCursorW, MB_ICONINFORMATION, MB_OK, MINMAXINFO, MSG, MoveWindow, OPAQUE,
     PAINTSTRUCT, POINT, PostQuitMessage, RECT, RegisterClassExW, ReleaseCapture, SM_CXSCREEN,
     SM_CYSCREEN, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, SendMessageW, SetActiveWindow, SetBkColor,
     SetBkMode, SetCapture, SetFocus, SetForegroundWindow, SetTextColor, SetTimer, SetWindowLongPtrW,
@@ -30,7 +29,8 @@ use crate::win32::{
     WM_MOUSELEAVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFONT,
     WM_SETICON, WM_SIZE, WM_TIMER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_SYSMENU, WS_TABSTOP,
     WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL, copy_text_to_clipboard, current_username,
-    ensure_mouse_leave, get_window_text, msg_box, rc, set_hand_cursor, to_wide, unpack_point,
+    ensure_mouse_leave, get_window_text, monitor_info_from_point, monitor_info_from_window,
+    msg_box, rc, set_hand_cursor, to_wide, unpack_point,
 };
 
 const WM_DLG_CONFIRM: u32 = WM_APP + 201;
@@ -225,25 +225,22 @@ fn draw_card_d2d(d: &D2dSurface, card: RECT, border: Rgba, pal: &ThemePalette) {
 
 fn center_dialog_rect(parent: HWND, w: i32, h: i32) -> RECT {
     unsafe {
-        let (mut x, mut y, mon);
+        let (mut x, mut y, mi);
         if parent != 0 && IsWindow(parent) != 0 && IsWindowVisible(parent) != 0 {
             let mut prc = RECT::default();
             GetWindowRect(parent, &mut prc);
             x = prc.left + ((prc.right - prc.left) - w) / 2;
             y = prc.top + ((prc.bottom - prc.top) - h) / 2;
-            mon = MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST);
+            mi = monitor_info_from_window(parent);
         } else {
             x = (GetSystemMetrics(SM_CXSCREEN).max(w) - w) / 2;
             y = (GetSystemMetrics(SM_CYSCREEN).max(h) - h) / 2;
-            mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            mi = monitor_info_from_point(POINT { x, y });
         }
-        if mon != 0 {
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            if GetMonitorInfoW(mon, &mut mi) != 0 {
-                let wr = mi.rcWork;
-                x = x.clamp(wr.left, (wr.right - w).max(wr.left));
-                y = y.clamp(wr.top, (wr.bottom - h).max(wr.top));
-            }
+        if let Some(mi) = mi {
+            let wr = mi.rcWork;
+            x = x.clamp(wr.left, (wr.right - w).max(wr.left));
+            y = y.clamp(wr.top, (wr.bottom - h).max(wr.top));
         }
         rc(x, y, w, h)
     }

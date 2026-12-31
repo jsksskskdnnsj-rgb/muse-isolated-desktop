@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use crate::com_rdp;
 use crate::d2d::{self, AlignH, AlignV, D2dSurface, TextStyle};
+use crate::commands::{CMD_EXIT_APP, CMD_OPEN_DIAGNOSTICS, CMD_SHOW_ACTIONS_MENU, CMD_TRIGGER_RESTART};
 use crate::main_window::{
-    AppWindowState, CMD_OPEN_DIAGNOSTICS, CMD_SHOW_ACTIONS_MENU, CMD_TRIGGER_RESTART,
-    CMD_EXIT_APP, OPACITY_STOPS, PREFS_W, Sw, TIMER_ANIM, TIMER_TOAST, TIMER_TOOLTIP,
+    AppWindowState, OPACITY_STOPS, PREFS_W, Sw, TIMER_ANIM, TIMER_TOAST, TIMER_TOOLTIP,
     WM_DEFERRED_CMD, register_wnd_class, state_mut,
 };
 use crate::model::TIMER_MINUTES;
@@ -227,9 +227,6 @@ impl AppWindowState {
         let (pw, ph) = self.prefs_size;
         let src_dc = self.prefs_surf.raw_dc();
         if src_dc != 0 && pw > 0 && ph > 0 {
-            extern "system" {
-                fn AlphaBlend(hdcDest: HDC, xoriginDest: i32, yoriginDest: i32, wDest: i32, hDest: i32, hdcSrc: HDC, xoriginSrc: i32, yoriginSrc: i32, wSrc: i32, hSrc: i32, ftn: BLENDFUNCTION) -> i32;
-            }
             let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA };
             unsafe { AlphaBlend(dst_hdc, dx, dy, pw, ph, src_dc, 0, 0, pw, ph, bf); }
         }

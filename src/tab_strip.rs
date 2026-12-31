@@ -26,8 +26,11 @@ pub enum TitlebarAction {
     BrandMenu,
     SelectTab(u32),
     CloseTab(u32),
+    TabContextMenu(u32),
+    TabOverflowMenu,
     NewTab,
     NewWindow,
+    SessionCompactMenu,
     SessionResMenu,
     SessionLock,
     SessionGhost,
@@ -49,6 +52,8 @@ pub enum HitZone {
     Tab(usize),
     TabClose(usize),
     AddTab,
+    TabOverflow,
+    SessionCompact,
     SessionRes,
     SessionLock,
     SessionGhost,
@@ -103,6 +108,8 @@ pub struct TabStrip {
     hits: Vec<TabHit>,
     brand_rect: RectF,
     add_rect: RectF,
+    overflow_rect: RectF,
+    sess_compact: RectF,
     sess_group: RectF,
     sess_res: RectF,
     sess_lock: RectF,
@@ -131,6 +138,7 @@ impl TabStrip {
         Self {
             tabs: Vec::new(), active_id: 0, width: 1180, show_session: false,
             hits: Vec::with_capacity(8), brand_rect: RectF::ZERO, add_rect: RectF::ZERO,
+            overflow_rect: RectF::ZERO, sess_compact: RectF::ZERO,
             sess_group: RectF::ZERO, sess_res: RectF::ZERO, sess_lock: RectF::ZERO,
             sess_ghost: RectF::ZERO, sess_mini: RectF::ZERO, sess_disc: RectF::ZERO,
             health_rect: RectF::ZERO, theme_rect: RectF::ZERO, options_rect: RectF::ZERO,
@@ -171,7 +179,23 @@ impl TabStrip {
         (self.brand_rect.x as i32, TITLEBAR_H)
     }
 
+    pub fn overflow_anchor(&self) -> (i32, i32) {
+        (self.overflow_rect.x as i32, TITLEBAR_H)
+    }
+
+    pub fn compact_session_anchor(&self) -> (i32, i32) {
+        ((self.sess_compact.x + self.sess_compact.w) as i32, TITLEBAR_H)
+    }
+
     pub fn debug_max_tab_right_and_rx(&self) -> (f32, f32) { (self.max_tab_right, self.strip_rx) }
+
+    pub fn debug_has_overflow_and_compact(&self) -> (bool, bool) {
+        (self.overflow_rect.w > 0.0, self.sess_compact.w > 0.0)
+    }
+
+    pub fn debug_first_tab_center(&self) -> Option<(u32, i32, i32)> {
+        self.hits.first().map(|h| (h.id, h.bounds.cx() as i32, h.bounds.cy() as i32))
+    }
 
     pub fn hovered_zone(&self) -> HitZone { self.hover }
 
@@ -181,6 +205,8 @@ impl TabStrip {
             HitZone::Brand => (t("菜单", "Menu"), self.brand_rect),
             HitZone::TabClose(i) => (t("关闭标签页 · Ctrl+W", "Close Tab · Ctrl+W"), self.hits.get(i)?.close),
             HitZone::AddTab => (t("新建工作页 · Ctrl+T", "New Tab · Ctrl+T"), self.add_rect),
+            HitZone::TabOverflow => (t("全部标签页", "All Tabs"), self.overflow_rect),
+            HitZone::SessionCompact => (t("会话控制", "Session Controls"), self.sess_compact),
             HitZone::SessionRes => (t("切换分辨率", "Resolution"), self.sess_res),
             HitZone::SessionLock => (t("只读防误触 · Ctrl+Alt+L", "Read-Only · Ctrl+Alt+L"), self.sess_lock),
             HitZone::SessionGhost => (t("幽灵穿透 · Ctrl+Alt+G", "Ghost Mode · Ctrl+Alt+G"), self.sess_ghost),
@@ -218,6 +244,7 @@ impl TabStrip {
 
         // Optional compact session controls (ONLY when active tab is a live/remote desktop!)
         if self.show_session && w >= 720.0 {
+            self.sess_compact = RectF::ZERO;
             rx -= 10.0;
             let extra = if w >= 860.0 { 62.0 } else { 0.0 };
             let sw = SESSION_W + extra;
@@ -237,25 +264,42 @@ impl TabStrip {
             self.sess_ghost = RectF::ZERO;
             self.sess_mini = RectF::ZERO;
             self.sess_disc = RectF::ZERO;
+            if self.show_session {
+                rx -= 8.0;
+                rx -= UTIL_BTN_W;
+                self.sess_compact = RectF { x: rx, y: 6.0, w: UTIL_BTN_W, h: 28.0 };
+            } else {
+                self.sess_compact = RectF::ZERO;
+            }
         }
 
         // Tabs on left strictly bounded left of `rx - drag_reserve` (no overlap at 360px or with 8+ tabs)
         let tabs_left = 42.0;
         let drag_reserve = if w < 480.0 { 8.0 } else { 36.0 };
         let add_w = 28.0;
+        let ov_w = 24.0;
         let right_limit = (rx - drag_reserve).max(tabs_left);
         self.strip_rx = rx;
         self.hover = HitZone::None;
         self.pressed = HitZone::None;
         self.hits.clear();
 
-        let show_add = right_limit - tabs_left >= add_w + 4.0;
-        let avail_for_tabs = (right_limit - tabs_left - if show_add { add_w + 6.0 } else { 0.0 }).max(0.0);
         let total = self.tabs.len();
+        let min_tab_w = 52.0f32;
+        let show_add = right_limit - tabs_left >= add_w + 4.0;
+        let avail_no_ov = (right_limit - tabs_left - if show_add { add_w + 6.0 } else { 0.0 }).max(0.0);
+        let needs_ov = total > 1 && (
+            avail_no_ov < 28.0
+            || (total as f32) * (min_tab_w + 4.0) - 4.0 > avail_no_ov
+        );
+        let show_ov = needs_ov && (right_limit - tabs_left >= ov_w + 2.0);
+        let show_add = show_add && (!show_ov || right_limit - tabs_left >= add_w + ov_w + 10.0);
+        let reserve_add = if show_add { add_w + 6.0 } else { 0.0 };
+        let reserve_ov = if show_ov { ov_w + 4.0 } else { 0.0 };
+        let avail_for_tabs = (right_limit - tabs_left - reserve_add - reserve_ov).max(0.0);
         let mut tx = tabs_left;
 
         if total > 0 && avail_for_tabs >= 28.0 {
-            let min_tab_w = 52.0f32;
             let max_vis = ((avail_for_tabs + 4.0) / (min_tab_w + 4.0)).floor() as usize;
             let vis = if max_vis == 0 { 1 } else { total.min(max_vis) };
             let act_idx = self.tabs.iter().position(|t| t.id == self.active_id).unwrap_or(0);
@@ -278,14 +322,27 @@ impl TabStrip {
                 tx += tab_w + 4.0;
             }
         }
+        let mut cur_right = (tx - 4.0).max(tabs_left);
         self.add_rect = if show_add {
-            let ax = (tx + 1.0).min(right_limit - add_w);
-            self.max_tab_right = (ax + add_w).max(tx - 4.0);
+            let max_ax = right_limit - add_w - if show_ov { ov_w + 3.0 } else { 0.0 };
+            let ax = (tx + 1.0).min(max_ax).max(tabs_left);
+            cur_right = cur_right.max(ax + add_w);
             RectF { x: ax, y: 6.0, w: add_w, h: 28.0 }
         } else {
-            self.max_tab_right = (tx - 4.0).max(tabs_left);
             RectF::ZERO
         };
+        self.overflow_rect = if show_ov && self.hits.len() < total {
+            let ox = if self.add_rect.w > 0.0 {
+                (self.add_rect.x + self.add_rect.w + 3.0).min(right_limit - ov_w)
+            } else {
+                (tx + 1.0).min(right_limit - ov_w)
+            }.max(tabs_left);
+            cur_right = cur_right.max(ox + ov_w);
+            RectF { x: ox, y: 6.0, w: ov_w, h: 28.0 }
+        } else {
+            RectF::ZERO
+        };
+        self.max_tab_right = cur_right;
     }
 
     pub fn hit_zone(&self, x: i32, y: i32) -> HitZone {
@@ -303,7 +360,9 @@ impl TabStrip {
         if self.sess_mini.contains(x, y) { return HitZone::SessionMini; }
         if self.sess_disc.contains(x, y) { return HitZone::SessionDisc; }
         if self.sess_group.contains(x, y) { return HitZone::None; }
+        if self.sess_compact.contains(x, y) { return HitZone::SessionCompact; }
         if self.brand_rect.contains(x, y) { return HitZone::Brand; }
+        if self.overflow_rect.contains(x, y) { return HitZone::TabOverflow; }
         if self.add_rect.contains(x, y) { return HitZone::AddTab; }
         for (i, hit) in self.hits.iter().enumerate() {
             if hit.bounds.contains(x, y) {
@@ -355,6 +414,7 @@ impl TabStrip {
         if right_click {
             return match hz {
                 HitZone::AddTab => TitlebarAction::NewWindow,
+                HitZone::Tab(i) | HitZone::TabClose(i) => self.hits.get(i).map_or(TitlebarAction::None, |h| TitlebarAction::TabContextMenu(h.id)),
                 _ => TitlebarAction::None,
             };
         }
@@ -371,6 +431,8 @@ impl TabStrip {
                 }
             }
             HitZone::AddTab => TitlebarAction::NewTab,
+            HitZone::TabOverflow => TitlebarAction::TabOverflowMenu,
+            HitZone::SessionCompact => TitlebarAction::SessionCompactMenu,
             HitZone::SessionRes => TitlebarAction::SessionResMenu,
             HitZone::SessionLock => TitlebarAction::SessionLock,
             HitZone::SessionGhost => TitlebarAction::SessionGhost,
@@ -451,8 +513,24 @@ impl TabStrip {
             d2d::draw_icon_plus(d, self.add_rect.cx(), self.add_rect.cy(), 14.0, if self.hover == HitZone::AddTab { p.text } else { p.text_muted });
         }
 
+        // Tab overflow picker ('▾') when open tabs exceed strip width
+        if self.overflow_rect.w > 0.0 {
+            let hov = self.hover == HitZone::TabOverflow;
+            if hov {
+                d.fill_rounded_rect(self.overflow_rect.x, self.overflow_rect.y, self.overflow_rect.w, self.overflow_rect.h, 7.0, p.hover_wash());
+            }
+            d2d::draw_icon_chevron(d, self.overflow_rect.cx(), self.overflow_rect.cy(), 10.5, 0, if hov { p.text } else { p.text_muted });
+        }
+
         // Active RDP compact session controls
-        if self.sess_group.w > 0.0 {
+        if self.sess_compact.w > 0.0 {
+            let sc = self.sess_compact;
+            let hov = self.hover == HitZone::SessionCompact;
+            let bg = if hov { p.hover_wash_strong() } else if p.dark { Rgba(20, 255, 255, 255) } else { Rgba(14, 24, 24, 27) };
+            d.card(sc.x, sc.y, sc.w, sc.h, 7.0, bg, Some(p.border));
+            if let Some(dc) = st.session_dot { d.fill_ellipse(sc.x + 8.5, sc.cy(), 2.8, 2.8, dc); }
+            d2d::draw_icon_chevron(d, sc.x + sc.w - 8.5, sc.cy(), 9.0, 0, if hov { p.text } else { p.text_muted });
+        } else if self.sess_group.w > 0.0 {
             let sg = self.sess_group;
             let sg_bg = if p.dark { Rgba(20, 255, 255, 255) } else { Rgba(14, 24, 24, 27) };
             d.card(sg.x, sg.y, sg.w, sg.h, 7.0, sg_bg, Some(p.border));

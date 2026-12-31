@@ -624,6 +624,7 @@ extern "system" {
     pub fn GetSystemMetrics(nIndex: i32) -> i32;
     pub fn SetProcessDPIAware() -> i32;
     pub fn SetWindowTextW(hWnd: HWND, lpString: *const u16) -> i32;
+    pub fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
     pub fn GetWindowTextW(hWnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
     pub fn GetWindowTextLengthW(hWnd: HWND) -> i32;
     pub fn CreatePopupMenu() -> HMENU;
@@ -648,6 +649,7 @@ extern "system" {
     pub fn SelectObject(hdc: HDC, h: HGDIOBJ) -> HGDIOBJ;
     pub fn DeleteObject(ho: HGDIOBJ) -> i32;
     pub fn BitBlt(hdc: HDC, x: i32, y: i32, cx: i32, cy: i32, hdcSrc: HDC, x1: i32, y1: i32, rop: u32) -> i32;
+    pub fn AlphaBlend(hdcDest: HDC, xoriginDest: i32, yoriginDest: i32, wDest: i32, hDest: i32, hdcSrc: HDC, xoriginSrc: i32, yoriginSrc: i32, wSrc: i32, hSrc: i32, ftn: BLENDFUNCTION) -> i32;
     pub fn CreateSolidBrush(color: u32) -> HBRUSH;
     pub fn FillRect(hDC: HDC, lprc: *const RECT, hbr: HBRUSH) -> i32;
     pub fn CreateFontIndirectW(lplf: *const LOGFONTW) -> HFONT;
@@ -927,4 +929,18 @@ pub fn windows_build_number() -> u32 {
     let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
     info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
     if unsafe { RtlGetVersion(&mut info) } == 0 { info.dwBuildNumber } else { 0 }
+}
+
+pub fn monitor_info_from_window(hwnd: HWND) -> Option<MONITORINFO> {
+    let hm = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    if hm == 0 { return None; }
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    (unsafe { GetMonitorInfoW(hm, &mut mi) } != 0).then_some(mi)
+}
+
+pub fn monitor_info_from_point(pt: POINT) -> Option<MONITORINFO> {
+    let hm = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    if hm == 0 { return None; }
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    (unsafe { GetMonitorInfoW(hm, &mut mi) } != 0).then_some(mi)
 }
